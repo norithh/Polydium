@@ -12,6 +12,9 @@
         "client": [
             "org.polyfrost.polydium.client.PolydiumClient"
         ],
+        "modmenu": [
+            "org.polyfrost.polydium.client.config.PolydiumModMenu"
+        ],
         "mixinsquared": [
             "org.polyfrost.polydium.compat.IrisMixinTweaks"
         ],
@@ -30,7 +33,10 @@
         "fabric-api": "*",
         "fabricloader": ">=0.16.0",
         "java": ">=21",
-        "fabric-language-kotlin": ">=1.13.13",
-        "oneconfigv1": ">=${oneconfig_version}"
+        "fabric-language-kotlin": ">=1.13.13"
+    },
+    "suggests": {
+        "cloth-config": "*",
+        "modmenu": "*"
     }
 }

@@ -8,6 +8,6 @@ class PolydiumClient : ClientModInitializer {
     override fun onInitializeClient() {
         ClientTickEvents.END_CLIENT_TICK.register { PerfClock.tick += 1 }
 
-        PolydiumConfig.preload()
+        PolydiumConfig.load()
     }
 }

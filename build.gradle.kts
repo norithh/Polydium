@@ -52,8 +52,6 @@ repositories {
     mavenCentral()
     google()
     maven("https://repo.polyfrost.org/releases")
-    maven("https://repo.polyfrost.org/snapshots")
-    maven("https://redirector.kotlinlang.org/maven/compose-dev")
     maven("https://jitpack.io") {
         content { includeGroupAndSubgroups("com.github") }
     }
@@ -115,10 +113,11 @@ dependencies {
     modImplementation("net.fabricmc:fabric-loader:$fabricLoaderVersion")
     runtimeOnly("net.fabricmc:fabric-language-kotlin:$fabricLanguageKotlinVersion")
 
-    val oneconfigVersion = property("deps.oneconfig") as String
-    modImplementation("org.polyfrost.oneconfig:$mcVersion-fabric:$oneconfigVersion")
-    for (module in arrayOf("commands", "config", "config-impl", "events", "internal", "notifications", "ui", "utils", "hud")) {
-        implementation("org.polyfrost.oneconfig:$module:$oneconfigVersion")
+    optionalProperty("deps.cloth_config")?.let {
+        modImplementation("maven.modrinth:cloth-config:$it") { isTransitive = false }
+    }
+    optionalProperty("deps.modmenu")?.let {
+        modImplementation("maven.modrinth:modmenu:$it") { isTransitive = false }
     }
 
     optionalProperty("deps.sodium")?.let {
@@ -164,12 +163,10 @@ tasks.test {
 
 tasks.withType<ProcessResources>().configureEach {
     val modName = project.property("mod.name") as String
-    val oneconfigVersion = project.property("deps.oneconfig") as String
     inputs.property("modId", modId)
     inputs.property("modName", modName)
     inputs.property("modVersion", modVersion)
     inputs.property("minorMcVersion", minecraftPredicate)
-    inputs.property("oneconfigVersion", oneconfigVersion)
     filesMatching("fabric.mod.json") {
         expand(
             mapOf(
@@ -178,7 +175,6 @@ tasks.withType<ProcessResources>().configureEach {
                 "mod_version" to modVersion,
                 "mod_description" to "Client performance optimizations for OneClient",
                 "minor_mc_version" to minecraftPredicate,
-                "oneconfig_version" to oneconfigVersion,
             ),
         )
     }
@@ -245,9 +241,10 @@ publishMods {
 
             environment = CLIENT_ONLY
 
-            requires("oneconfig")
             requires("fabric-api")
             requires("fabric-language-kotlin")
+            optional("cloth-config")
+            optional("modmenu")
         }
     }
 
@@ -261,9 +258,10 @@ publishMods {
             client = true
             server = false
 
-            requires("oneconfig")
             requires("fabric-api")
             requires("fabric-language-kotlin")
+            optional("cloth-config")
+            optional("modmenu")
         }
     }
 }
