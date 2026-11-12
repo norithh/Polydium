@@ -1,3 +1,5 @@
-## 1.0.6
-- Stop spark from running background profiles in singleplayer
-- Add uppercase paths fix from Iris
+## 1.4.5
+- Optimize allocations in Sodium code
+- Fix horrible chunk graphical corruption on Intel Arc GPUs
+- Fix compat with Iris on 26.2+
+- Fix parallel block state cache initialization
