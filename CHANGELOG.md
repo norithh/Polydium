@@ -1,5 +1,2 @@
-## 1.4.5
-- Optimize allocations in Sodium code
-- Fix horrible chunk graphical corruption on Intel Arc GPUs
-- Fix compat with Iris on 26.2+
-- Fix parallel block state cache initialization
+## Unreleased changes
+- Fixed a permanent freeze on OpenGL when the world is rendered several times in one frame, such as when leaving a server with Smooth Loading Screen

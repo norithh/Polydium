@@ -43,7 +43,11 @@
         "modmenu": "*"
     },
     "recommends": {
-        "sodium": "*"
+        "sodium": ">=${sodium_min}"
+    },
+    "breaks": {
+        "gpu_booster": "*",
+        "sodium": "<${sodium_min}"
     },
     "conflicts": {
         "vulkanmod": "*"

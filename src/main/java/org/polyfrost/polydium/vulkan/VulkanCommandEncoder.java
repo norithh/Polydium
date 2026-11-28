@@ -2,6 +2,9 @@ package org.polyfrost.polydium.vulkan;
 
 import java.util.function.Supplier;
 import org.polyfrost.polydium.client.PolydiumToggles;
+import org.polyfrost.polydium.client.perf.VulkanSync;
+import org.polyfrost.polydium.client.perf.gpuprofile.GpuProfileFlag;
+import org.polyfrost.polydium.client.perf.gpuprofile.GpuProfiler;
 import java.util.OptionalInt;
 import java.util.OptionalLong;
 import org.polyfrost.polydium.vulkan.compat.RenderArea;
@@ -32,7 +35,6 @@ import org.jspecify.annotations.Nullable;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.KHRDynamicRendering;
-import org.lwjgl.vulkan.KHRSynchronization2;
 import org.lwjgl.vulkan.VK12;
 import org.lwjgl.vulkan.VkBufferCopy;
 import org.lwjgl.vulkan.VkBufferImageCopy;
@@ -59,6 +61,7 @@ import org.lwjgl.vulkan.VkSemaphoreWaitInfo;
 import org.lwjgl.vulkan.VkSubpassBeginInfo;
 import org.lwjgl.vulkan.VkSubpassEndInfo;
 import org.lwjgl.vulkan.VkMemoryBarrier2.Buffer;
+import org.slf4j.LoggerFactory;
 
 public class VulkanCommandEncoder implements CommandEncoderBackend, Destroyable {
   /**
@@ -125,6 +128,10 @@ public class VulkanCommandEncoder implements CommandEncoderBackend, Destroyable 
 
   @Override
   public void destroy() {
+    if ((this.currentCommandBuffer != null || this.currentInitCommandBuffer != null) && this.currentRenderPass == null) {
+      LoggerFactory.getLogger("polydium/vulkan").warn("Ending open Vulkan command buffer before device shutdown");
+      this.endCommandBuffer();
+    }
     this.releaseUnusedAttachment();
     this.transientMemory.endSubmit();
     this.submissionBuilder.close();
@@ -202,7 +209,7 @@ public class VulkanCommandEncoder implements CommandEncoderBackend, Destroyable 
     }
   }
 
-  private void endCommandBuffer() {
+  void endCommandBuffer() {
     if (this.currentCommandBuffer != null || this.currentInitCommandBuffer != null) {
       if (this.currentRenderPass != null) {
         throw new IllegalStateException("Cannot end command buffer while inside RenderPass");
@@ -265,7 +272,7 @@ public class VulkanCommandEncoder implements CommandEncoderBackend, Destroyable 
     memoryBarrier.dstAccessMask(98304L);
     VkDependencyInfo depInfo = VkDependencyInfo.calloc(stack).sType$Default();
     depInfo.pMemoryBarriers(memoryBarrier);
-    KHRSynchronization2.vkCmdPipelineBarrier2KHR(commandBuffer, depInfo);
+    VulkanSync.pipelineBarrier(commandBuffer, depInfo);
   }
 
   public long currentSubmitIndex() {
@@ -363,6 +370,11 @@ public class VulkanCommandEncoder implements CommandEncoderBackend, Destroyable 
 
       vkRenderArea.extent().set(descriptor.renderArea.width(), descriptor.renderArea.height());
       vkRenderArea.offset().set(descriptor.renderArea.x(), descriptor.renderArea.y());
+      boolean profiled = GpuProfileFlag.ENABLED && GpuProfiler.recording;
+      if (profiled) {
+        GpuProfiler.pass(descriptor.label());
+        GpuProfiler.beginPass(this.commandBuffer());
+      }
       if (!this.device.dynamicRendering()) {
         this.beginLegacyRenderPass(stack, descriptor, colorTextures, depthAttachment, vkRenderArea, width, height);
       } else {
@@ -419,6 +431,9 @@ public class VulkanCommandEncoder implements CommandEncoderBackend, Destroyable 
         }
 
         KHRDynamicRendering.vkCmdBeginRenderingKHR(this.commandBuffer(), renderingInfo);
+      }
+      if (profiled) {
+        GpuProfiler.end(this.commandBuffer());
       }
 
       this.currentRenderPass = new VulkanRenderPass(
@@ -1054,7 +1069,7 @@ public class VulkanCommandEncoder implements CommandEncoderBackend, Destroyable 
   public void writeTimestamp(final GpuQueryPool pool, final int index) {
     long queryPool = ((VulkanQueryPool)pool).vkQueryPool();
     VK12.vkResetQueryPool(this.device.vkDevice(), queryPool, index, 1);
-    KHRSynchronization2.vkCmdWriteTimestamp2KHR(this.commandBuffer(), 65536L, queryPool, index);
+    VulkanSync.writeTimestamp(this.commandBuffer(), 65536L, queryPool, index);
   }
 
   public long getTimestampNow() {
@@ -1063,7 +1078,7 @@ public class VulkanCommandEncoder implements CommandEncoderBackend, Destroyable 
     long var5;
     try (VulkanQueryPool queryPool = (VulkanQueryPool)this.device.createTimestampQueryPool(1)) {
       VkCommandBuffer commandBuffer = this.allocateAndBeginTransientCommandBuffer();
-      KHRSynchronization2.vkCmdWriteTimestamp2KHR(commandBuffer, 0L, queryPool.vkQueryPool(), 0);
+      VulkanSync.writeTimestamp(commandBuffer, 0L, queryPool.vkQueryPool(), 0);
       VulkanUtils.crashIfFailure(this.device, VK12.vkEndCommandBuffer(commandBuffer), "Failed to end VkCommandBuffer");
 
       try (VulkanQueue.Submission submit = this.device.graphicsQueue().beginSubmit()) {
@@ -1189,6 +1204,18 @@ public class VulkanCommandEncoder implements CommandEncoderBackend, Destroyable 
     final int height
   ) {
     this.writeToTexture(destination, source, mipLevel, depthOrLayer, destX, destY, width, height);
+  }
+
+  private boolean warnedLeakedRenderPass;
+
+  public void closeLeakedRenderPass() {
+    if (this.currentRenderPass == null)
+      return;
+    if (!this.warnedLeakedRenderPass) {
+      this.warnedLeakedRenderPass = true;
+      LoggerFactory.getLogger("polydium/vulkan").warn("Render pass '{}' was never closed, closing it", this.currentRenderPass.getLabel().get());
+    }
+    this.currentRenderPass.close();
   }
 
   @Override
