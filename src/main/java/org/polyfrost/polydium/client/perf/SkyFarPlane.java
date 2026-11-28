@@ -63,12 +63,13 @@ public final class SkyFarPlane {
     private static final String CIRRUS_POSITION = "gl_Position = clipPosition;";
     private static final Set<String> SHADERS = Set.of("minecraft:shaders/core/sky.vsh", "minecraft:shaders/core/stars.vsh", "minecraft:shaders/core/position_color.vsh", "minecraft:shaders/core/position_tex.vsh");
     private static final String NUIT_END_SKY_SHADER = "minecraft:shaders/core/position_tex_color.vsh";
+    private static final String CIRRUS_MASK_SHADER = "cirrus:shaders/core/cirrus_cloud_mask.vsh";
     private static final Map<String, String> MOD_SHADERS = Map.of(
         "nuit:shaders/core/mono_color_skybox.vsh", POSITION,
         "nuit:shaders/core/textured_skybox.vsh", POSITION,
         "nuit:shaders/core/multi_textured_skybox.vsh", POSITION,
         "cirrus:shaders/core/cirrus_aurora.vsh", CIRRUS_POSITION,
-        "cirrus:shaders/core/cirrus_cloud_mask.vsh", CIRRUS_POSITION,
+        CIRRUS_MASK_SHADER, CIRRUS_POSITION,
         "cirrus:shaders/core/cirrus_lightning_sky.vsh", CIRRUS_POSITION,
         "cirrus:shaders/core/cirrus_milky_way.vsh", CIRRUS_POSITION,
         "cirrus:shaders/core/cirrus_stars.vsh", "gl_Position = ProjMat * ModelViewMat * vec4(expandedPosition, 1.0);"
@@ -79,7 +80,13 @@ public final class SkyFarPlane {
     private static final boolean NUIT = FabricLoader.getInstance().isModLoaded("nuit");
     private static final boolean CIRRUS = FabricLoader.getInstance().isModLoaded("cirrus");
     private static final MethodHandle NUIT_ACTIVE_SKYBOXES = NUIT ? nuitActiveSkyboxes() : null;
-    private static final boolean SKY_MOD = Stream.of("optiboxes", "vitrail", "distanthorizons").anyMatch(FabricLoader.getInstance()::isModLoaded);
+    private static final boolean OVERFLOW = FabricLoader.getInstance().isModLoaded("overflowanimations");
+    //? if >= 26.2 {
+    private static final String[] OVERFLOW_UNHOOKED_SKY = {"planarSkyFog"};
+    //?} else
+    /*private static final String[] OVERFLOW_UNHOOKED_SKY = {"planarSkyFog", "blueVoidSky", "playerVoidBox"};*/
+    private static final MethodHandle[] OVERFLOW_SKY_OPTIONS = OVERFLOW ? overflowSkyOptions() : null;
+    private static final boolean SKY_MOD = Stream.of("optiboxes", "vitrail", "immersivevfx").anyMatch(FabricLoader.getInstance()::isModLoaded);
     private static final boolean VOXY_CLAMP = CIRRUS && !SKY_MOD && FabricLoader.getInstance().isModLoaded("voxy");
     private static final String VOXY_BLIT_SHADER = "voxy:post/blit_texture_depth_cutout.frag";
     private static final String VOXY_CLAMP_SOURCE = "CLOSER_SIGN*(2.0f/((1<<24)-1))";
@@ -260,6 +267,49 @@ public final class SkyFarPlane {
         }
     }
 
+    private static MethodHandle[] overflowSkyOptions() {
+        try {
+            ClassLoader loader = SkyFarPlane.class.getClassLoader();
+            Class<?> mod = Class.forName("org.polyfrost.overflowanimations.OverflowAnimations", false, loader);
+            Class<?> config = Class.forName("org.polyfrost.overflowanimations.config.OverflowAnimationsConfig", false, loader);
+            Class<?> other = Class.forName("org.polyfrost.overflowanimations.config.category.OtherConfigCategory", false, loader);
+            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
+            MethodHandle otherCategory = MethodHandles.filterReturnValue(
+                lookup.findStatic(config, "instance", MethodType.methodType(config)),
+                lookup.findGetter(config, "other", other));
+            MethodHandle[] handles = new MethodHandle[OVERFLOW_UNHOOKED_SKY.length + 1];
+            handles[0] = lookup.findStatic(mod, "isEnabled", MethodType.methodType(boolean.class));
+            for (int i = 0; i < OVERFLOW_UNHOOKED_SKY.length; i++) {
+                handles[i + 1] = MethodHandles.filterReturnValue(otherCategory, lookup.findGetter(other, OVERFLOW_UNHOOKED_SKY[i], boolean.class));
+            }
+            return handles;
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
+
+    private static boolean overflowSkyOverTerrain() {
+        if (!OVERFLOW) {
+            return false;
+        }
+        if (OVERFLOW_SKY_OPTIONS == null) {
+            return true;
+        }
+        try {
+            if (!(boolean) OVERFLOW_SKY_OPTIONS[0].invokeExact()) {
+                return false;
+            }
+            for (int i = 1; i < OVERFLOW_SKY_OPTIONS.length; i++) {
+                if ((boolean) OVERFLOW_SKY_OPTIONS[i].invokeExact()) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable e) {
+            return true;
+        }
+    }
+
     private static boolean nuitBuiltInSkyboxes() {
         if (NUIT_ACTIVE_SKYBOXES == null) {
             return false;
@@ -371,6 +421,9 @@ public final class SkyFarPlane {
         if (VOXY_CLAMP && !voxyClampPatched) {
             return false;
         }
+        if (!DhLodDepth.ready()) {
+            return false;
+        }
         return PATCHED.containsAll(SHADERS);
     }
 
@@ -402,16 +455,19 @@ public final class SkyFarPlane {
             return source;
         }
         PATCHED.add(id);
+        boolean mask = CIRRUS_MASK_SHADER.equals(id);
         //? if >= 26.3 {
         return source.replace(position, position
-            + "\n#ifdef RENDERPEARL_DEPTH_IS_ZERO_TO_ONE" + depth("1e-6 * gl_Position.w", "0.0")
-            + "\n#else" + depth("(2e-6 - 1.0) * gl_Position.w", "-gl_Position.w")
+            + "\n#ifdef RENDERPEARL_DEPTH_IS_ZERO_TO_ONE" + depth(mask ? "5e-7 * gl_Position.w" : "1e-6 * gl_Position.w", "0.0")
+            + "\n#else" + depth(mask ? "(1e-6 - 1.0) * gl_Position.w" : "(2e-6 - 1.0) * gl_Position.w", "-gl_Position.w")
             + "\n#endif");
         //?} else if >= 26.2 {
         /*boolean zeroToOne = RenderSystem.getDevice().getDeviceInfo().isZZeroToOne();
-        return source.replace(position, position + (zeroToOne ? depth("1e-6 * gl_Position.w", "0.0") : depth("(2e-6 - 1.0) * gl_Position.w", "-gl_Position.w")));
+        return source.replace(position, position + (zeroToOne
+            ? depth(mask ? "5e-7 * gl_Position.w" : "1e-6 * gl_Position.w", "0.0")
+            : depth(mask ? "(1e-6 - 1.0) * gl_Position.w" : "(2e-6 - 1.0) * gl_Position.w", "-gl_Position.w")));
         *///?} else {
-        /*return source.replace(position, position + depth("(1.0 - 2e-6) * gl_Position.w", "gl_Position.w"));
+        /*return source.replace(position, position + depth(mask ? "(1.0 - 1e-6) * gl_Position.w" : "(1.0 - 2e-6) * gl_Position.w", "gl_Position.w"));
         *///?}
     }
 
@@ -437,6 +493,7 @@ public final class SkyFarPlane {
         *///?}
                 && !improvedTransparency
                 && !SKY_MOD
+                && !overflowSkyOverTerrain()
                 && allPatched();
     }
 
@@ -446,6 +503,7 @@ public final class SkyFarPlane {
         deferredRenderer = renderer;
         deferredFog = fog;
         deferredState = state;
+        DhLodDepth.skyDeferred();
     }
 
     public static boolean hasDeferred() {
@@ -454,6 +512,7 @@ public final class SkyFarPlane {
     //?} else {
     /*public static void defer(Runnable sky) {
         deferredSky = sky;
+        DhLodDepth.skyDeferred();
     }
 
     public static boolean hasDeferred() {
@@ -478,6 +537,10 @@ public final class SkyFarPlane {
         /*Runnable sky = deferredSky;
         deferredSky = null;
         *///?}
+        //? if >= 26.3 {
+        DhLodDepth.fill(host);
+        //?} else
+        /*DhLodDepth.fill();*/
         GpuBufferSlice mainFog = RenderSystem.getShaderFog();
         drawing = true;
         //? if >= 26.3

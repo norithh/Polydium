@@ -1,6 +1,10 @@
 package org.polyfrost.polydium.vulkan;
 
 import org.polyfrost.polydium.client.perf.ImmediateDrawRing;
+import org.polyfrost.polydium.client.perf.VulkanSync;
+import org.polyfrost.polydium.client.perf.gpuprofile.GpuProfileFlag;
+import org.polyfrost.polydium.client.perf.gpuprofile.GpuProfiler;
+import org.polyfrost.polydium.client.perf.VulkanDescriptorWrites;
 import org.polyfrost.polydium.client.perf.VulkanDynamicState;
 import org.polyfrost.polydium.vulkan.compat.RenderArea;
 import com.mojang.blaze3d.buffers.GpuBuffer;
@@ -10,6 +14,7 @@ import com.mojang.blaze3d.shaders.UniformType;
 import org.polyfrost.polydium.vulkan.compat.GpuQueryPool;
 import com.mojang.blaze3d.systems.RenderPass;
 import com.mojang.blaze3d.systems.RenderPassBackend;
+import com.mojang.blaze3d.systems.RenderSystem;
 import com.mojang.blaze3d.vertex.VertexFormat;
 import com.mojang.blaze3d.textures.GpuSampler;
 import com.mojang.blaze3d.textures.GpuTexture;
@@ -17,19 +22,21 @@ import com.mojang.blaze3d.textures.GpuTextureView;
 import org.polyfrost.polydium.vulkan.checkpoints.CheckpointExtension;
 import java.nio.IntBuffer;
 import java.nio.LongBuffer;
+import java.util.ArrayDeque;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.Collection;
 import java.util.HashMap;
 import java.util.function.BiConsumer;
 import java.util.function.Supplier;
 import net.minecraft.SharedConstants;
 import org.jspecify.annotations.Nullable;
+import org.lwjgl.BufferUtils;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
 import org.lwjgl.system.MemoryUtil;
 import org.lwjgl.vulkan.EXTMultiDraw;
 import org.lwjgl.vulkan.KHRPushDescriptor;
-import org.lwjgl.vulkan.KHRSynchronization2;
 import org.lwjgl.vulkan.VK12;
 import org.lwjgl.vulkan.VkBufferViewCreateInfo;
 import org.lwjgl.vulkan.VkCommandBuffer;
@@ -47,6 +54,13 @@ import org.lwjgl.vulkan.VkViewport.Buffer;
 public class VulkanRenderPass implements RenderPassBackend {
   public static final boolean VALIDATION = SharedConstants.IS_RUNNING_IN_IDE;
   private static @Nullable GpuBufferSlice lastDynamicTransforms;
+  private static final int POOL_LIMIT = 8;
+  private static final ArrayDeque<HashMap<String, GpuBufferSlice>> FREE_UNIFORMS = new ArrayDeque<>();
+  private static final ArrayDeque<HashMap<String, VulkanRenderPass.TextureViewAndSampler>> FREE_TEXTURES = new ArrayDeque<>();
+  private static final ArrayDeque<Object[]> FREE_SLOTS = new ArrayDeque<>();
+  private static final VulkanRenderPass.TextureViewAndSampler[] TEXTURE_CACHE = new VulkanRenderPass.TextureViewAndSampler[64];
+  private static final LongBuffer VERTEX_BUFFER = BufferUtils.createLongBuffer(1);
+  private static final LongBuffer VERTEX_OFFSET = BufferUtils.createLongBuffer(1);
   private final VulkanDevice device;
   private final VulkanCommandEncoder encoder;
   private final CheckpointExtension.CheckpointStorage checkpointStorage;
@@ -59,10 +73,11 @@ public class VulkanRenderPass implements RenderPassBackend {
   private final VkCommandBuffer commandBuffer;
   protected @Nullable VulkanRenderPipeline pipeline;
   private boolean anyDescriptorDirty = false;
-  protected final HashMap<String, GpuBufferSlice> uniforms = new HashMap<>();
-  protected final HashMap<String, VulkanRenderPass.TextureViewAndSampler> textures = new HashMap<>();
+  protected final HashMap<String, GpuBufferSlice> uniforms;
+  protected final HashMap<String, VulkanRenderPass.TextureViewAndSampler> textures;
   private Object[] uniformSlots = VulkanDynamicState.NO_SLOTS;
   private Object[] textureSlots = VulkanDynamicState.NO_SLOTS;
+  private final boolean pooled;
 
   public VulkanRenderPass(
     final VulkanDevice device,
@@ -84,6 +99,17 @@ public class VulkanRenderPass implements RenderPassBackend {
     this.outputHeight = outputHeight;
     this.hasDepth = hasDepth;
     this.label = label;
+    this.pooled = RenderSystem.isOnRenderThread();
+    HashMap<String, GpuBufferSlice> pooledUniforms = this.pooled ? FREE_UNIFORMS.pollFirst() : null;
+    this.uniforms = pooledUniforms != null ? pooledUniforms : new HashMap<>();
+    HashMap<String, VulkanRenderPass.TextureViewAndSampler> pooledTextures = this.pooled ? FREE_TEXTURES.pollFirst() : null;
+    this.textures = pooledTextures != null ? pooledTextures : new HashMap<>();
+    if (this.pooled) {
+      this.uniformSlots = acquireSlots();
+      this.textureSlots = acquireSlots();
+    }
+    if (GpuProfileFlag.ENABLED && GpuProfiler.recording)
+      GpuProfiler.pass(label);
     MemoryStack stack = MemoryStack.stackPush();
 
     try {
@@ -117,6 +143,47 @@ public class VulkanRenderPass implements RenderPassBackend {
     return this.commandBuffer;
   }
 
+  private static Object[] acquireSlots() {
+    Object[] slots = FREE_SLOTS.pollFirst();
+    return slots != null ? slots : VulkanDynamicState.NO_SLOTS;
+  }
+
+  private static void releaseSlots(final Object[] slots) {
+    if (slots != VulkanDynamicState.NO_SLOTS && FREE_SLOTS.size() < POOL_LIMIT * 2) {
+      Arrays.fill(slots, null);
+      FREE_SLOTS.addFirst(slots);
+    }
+  }
+
+  private void release() {
+    if (!this.pooled || !RenderSystem.isOnRenderThread()) {
+      return;
+    }
+    this.uniforms.clear();
+    this.textures.clear();
+    if (FREE_UNIFORMS.size() < POOL_LIMIT) {
+      FREE_UNIFORMS.addFirst(this.uniforms);
+    }
+    if (FREE_TEXTURES.size() < POOL_LIMIT) {
+      FREE_TEXTURES.addFirst(this.textures);
+    }
+    releaseSlots(this.uniformSlots);
+    releaseSlots(this.textureSlots);
+    this.uniformSlots = VulkanDynamicState.NO_SLOTS;
+    this.textureSlots = VulkanDynamicState.NO_SLOTS;
+  }
+
+  private static VulkanRenderPass.TextureViewAndSampler textureViewAndSampler(final VulkanGpuTextureView view, final VulkanGpuSampler sampler) {
+    int index = (System.identityHashCode(view) * 31 + System.identityHashCode(sampler)) & (TEXTURE_CACHE.length - 1);
+    VulkanRenderPass.TextureViewAndSampler cached = TEXTURE_CACHE[index];
+    if (cached != null && cached.view == view && cached.sampler == sampler) {
+      return cached;
+    }
+    VulkanRenderPass.TextureViewAndSampler created = new VulkanRenderPass.TextureViewAndSampler(view, sampler);
+    TEXTURE_CACHE[index] = created;
+    return created;
+  }
+
   @Override
   public void pushDebugGroup(final Supplier<String> label) {
     this.pushedDebugGroups++;
@@ -143,6 +210,8 @@ public class VulkanRenderPass implements RenderPassBackend {
       if (this.pipeline != previous) {
         this.anyDescriptorDirty = true;
       }
+      if (GpuProfileFlag.ENABLED && GpuProfiler.recording)
+        GpuProfiler.pipeline(pipeline, p -> p.getLocation().toString());
       VK12.vkCmdBindPipeline(this.commandBuffer(), 0, this.hasDepth ? this.pipeline.withDepthPipeline() : this.pipeline.withoutDepthPipeline());
     }
   }
@@ -150,12 +219,22 @@ public class VulkanRenderPass implements RenderPassBackend {
   @Override
   public void bindTexture(final String name, final @Nullable GpuTextureView textureView, final @Nullable GpuSampler sampler) {
     if (textureView != null && sampler != null) {
-      VulkanRenderPass.TextureViewAndSampler texture = new VulkanRenderPass.TextureViewAndSampler((VulkanGpuTextureView)textureView, (VulkanGpuSampler)sampler);
-      if (!texture.equals(this.textures.put(name, texture))) {
+      VulkanGpuTextureView view = (VulkanGpuTextureView)textureView;
+      VulkanGpuSampler vulkanSampler = (VulkanGpuSampler)sampler;
+      if (this.closed) {
+        return;
+      }
+      VulkanRenderPass.TextureViewAndSampler bound = this.textures.get(name);
+      if (bound == null || bound.view != view || bound.sampler != vulkanSampler) {
+        VulkanRenderPass.TextureViewAndSampler texture = textureViewAndSampler(view, vulkanSampler);
+        this.textures.put(name, texture);
         this.textureSlots = VulkanDynamicState.setSlot(this.textureSlots, name, texture);
         this.anyDescriptorDirty = true;
       }
     } else if (textureView == null && sampler == null) {
+      if (this.closed) {
+        return;
+      }
       if (this.textures.remove(name) != null) {
         this.textureSlots = VulkanDynamicState.setSlot(this.textureSlots, name, null);
       }
@@ -173,6 +252,9 @@ public class VulkanRenderPass implements RenderPassBackend {
   public void setUniform(final String name, final GpuBufferSlice value) {
     if (name.equals("DynamicTransforms")) {
       lastDynamicTransforms = value;
+    }
+    if (this.closed) {
+      return;
     }
     if (!value.equals(this.uniforms.put(name, value))) {
       this.uniformSlots = VulkanDynamicState.setSlot(this.uniformSlots, name, value);
@@ -229,6 +311,13 @@ public class VulkanRenderPass implements RenderPassBackend {
 
   @Override
   public void setVertexBuffer(final int slot, final GpuBuffer vertexBuffer) {
+    if (RenderSystem.isOnRenderThread()) {
+      VK12.vkCmdBindVertexBuffers(
+        this.commandBuffer(), slot, VERTEX_BUFFER.put(0, ((VulkanGpuBuffer)vertexBuffer).vkBuffer()),
+        VERTEX_OFFSET.put(0, ImmediateDrawRing.holds(vertexBuffer) ? ImmediateDrawRing.vertexOffset() : 0L)
+      );
+      return;
+    }
     MemoryStack stack = MemoryStack.stackPush();
 
     try {
@@ -267,7 +356,13 @@ public class VulkanRenderPass implements RenderPassBackend {
   public void drawIndexed(final int indexCount, final int instanceCount, final int firstIndex, final int vertexOffset, final int firstInstance) {
     if (this.pipeline != null && this.pipeline.isValid()) {
       this.pushDescriptors();
+      if (this.anyDescriptorDirty) return;
+      boolean profiled = GpuProfileFlag.ENABLED && GpuProfiler.recording;
+      if (profiled)
+        GpuProfiler.beginDraw(this.commandBuffer, 1);
       VK12.vkCmdDrawIndexed(this.commandBuffer(), indexCount, instanceCount, firstIndex, vertexOffset, firstInstance);
+      if (profiled)
+        GpuProfiler.end(this.commandBuffer);
     } else {
       throw new IllegalStateException("Pipeline is missing or not valid");
     }
@@ -276,9 +371,15 @@ public class VulkanRenderPass implements RenderPassBackend {
   public void multiDrawIndexed(final IntBuffer drawParameters, final int instanceCount, final int firstInstance, final int drawCount) {
     if (this.pipeline != null && this.pipeline.isValid()) {
       this.pushDescriptors();
+      if (this.anyDescriptorDirty) return;
+      boolean profiled = GpuProfileFlag.ENABLED && GpuProfiler.recording;
+      if (profiled)
+        GpuProfiler.beginDraw(this.commandBuffer, drawCount);
       EXTMultiDraw.nvkCmdDrawMultiIndexedEXT(
         this.commandBuffer(), drawCount, MemoryUtil.memAddress(drawParameters), instanceCount, firstInstance, VkMultiDrawIndexedInfoEXT.SIZEOF, 0L
       );
+      if (profiled)
+        GpuProfiler.end(this.commandBuffer);
     } else {
       throw new IllegalStateException("Pipeline is missing or not valid");
     }
@@ -295,9 +396,15 @@ public class VulkanRenderPass implements RenderPassBackend {
   public void drawIndexedIndirect(final GpuBufferSlice commands, final int drawCount) {
     if (this.pipeline != null && this.pipeline.isValid()) {
       this.pushDescriptors();
+      if (this.anyDescriptorDirty) return;
+      boolean profiled = GpuProfileFlag.ENABLED && GpuProfiler.recording;
+      if (profiled)
+        GpuProfiler.beginDraw(this.commandBuffer, drawCount);
       VK12.vkCmdDrawIndexedIndirect(
         this.commandBuffer(), ((VulkanGpuBuffer)commands.buffer()).vkBuffer(), commands.offset(), drawCount, VkDrawIndexedIndirectCommand.SIZEOF
       );
+      if (profiled)
+        GpuProfiler.end(this.commandBuffer);
     } else {
       throw new IllegalStateException("Pipeline is missing or not valid");
     }
@@ -311,6 +418,9 @@ public class VulkanRenderPass implements RenderPassBackend {
     final Collection<String> dynamicUniforms,
     final T uniformArgument
   ) {
+    boolean profiled = GpuProfileFlag.ENABLED && GpuProfiler.recording;
+    if (profiled)
+      GpuProfiler.beginDraw(this.commandBuffer, draws.size());
     multiDrawing = this;
     try {
     for (RenderPass.Draw<T> draw : draws) {
@@ -333,18 +443,25 @@ public class VulkanRenderPass implements RenderPassBackend {
     }
     } finally {
       multiDrawing = null;
-      this.multiDrawViews.forEach(GpuTextureView::close);
-      this.multiDrawViews.clear();
+      if (this.multiDrawViews != null) {
+        this.multiDrawViews.forEach(GpuTextureView::close);
+        this.multiDrawViews.clear();
+      }
+      if (profiled)
+        GpuProfiler.end(this.commandBuffer);
     }
   }
 
   public static @Nullable VulkanRenderPass multiDrawing;
-  private final ArrayList<GpuTextureView> multiDrawViews = new ArrayList<>();
+  private @Nullable ArrayList<GpuTextureView> multiDrawViews;
 
   public void rebindSampler0(final GpuTexture texture) {
     VulkanRenderPass.TextureViewAndSampler bound = this.textures.get("Sampler0");
     if (bound == null) return;
     GpuTextureView view = this.device.createTextureView(texture);
+    if (this.multiDrawViews == null) {
+      this.multiDrawViews = new ArrayList<>();
+    }
     this.multiDrawViews.add(view);
     this.bindTexture("Sampler0", view, bound.sampler());
   }
@@ -362,16 +479,28 @@ public class VulkanRenderPass implements RenderPassBackend {
   public void draw(final int vertexCount, final int instanceCount, final int firstVertex, final int firstInstance) {
     if (this.pipeline != null && this.pipeline.isValid()) {
       this.pushDescriptors();
+      if (this.anyDescriptorDirty) return;
+      boolean profiled = GpuProfileFlag.ENABLED && GpuProfiler.recording;
+      if (profiled)
+        GpuProfiler.beginDraw(this.commandBuffer, 1);
       VK12.vkCmdDraw(this.commandBuffer(), vertexCount, instanceCount, firstVertex, firstInstance);
+      if (profiled)
+        GpuProfiler.end(this.commandBuffer);
     }
   }
 
   public void multiDraw(final IntBuffer drawParameters, final int instanceCount, final int firstInstance, final int drawCount) {
     if (this.pipeline != null && this.pipeline.isValid()) {
       this.pushDescriptors();
+      if (this.anyDescriptorDirty) return;
+      boolean profiled = GpuProfileFlag.ENABLED && GpuProfiler.recording;
+      if (profiled)
+        GpuProfiler.beginDraw(this.commandBuffer, drawCount);
       EXTMultiDraw.nvkCmdDrawMultiEXT(
         this.commandBuffer(), drawCount, MemoryUtil.memAddress(drawParameters), instanceCount, firstInstance, VkMultiDrawInfoEXT.SIZEOF
       );
+      if (profiled)
+        GpuProfiler.end(this.commandBuffer);
     } else {
       throw new IllegalStateException("Pipeline is missing or not valid");
     }
@@ -384,12 +513,19 @@ public class VulkanRenderPass implements RenderPassBackend {
   public void drawIndirect(final GpuBufferSlice commands, final int drawCount) {
     if (this.pipeline != null && this.pipeline.isValid()) {
       this.pushDescriptors();
+      if (this.anyDescriptorDirty) return;
+      boolean profiled = GpuProfileFlag.ENABLED && GpuProfiler.recording;
+      if (profiled)
+        GpuProfiler.beginDraw(this.commandBuffer, drawCount);
       VK12.vkCmdDrawIndirect(this.commandBuffer(), ((VulkanGpuBuffer)commands.buffer()).vkBuffer(), commands.offset(), drawCount, VkDrawIndirectCommand.SIZEOF);
+      if (profiled)
+        GpuProfiler.end(this.commandBuffer);
     } else {
       throw new IllegalStateException("Pipeline is missing or not valid");
     }
   }
 
+  // leaves anyDescriptorDirty set when a sampled texture view was closed; callers must then skip the draw
   private void pushDescriptors() {
     if (this.anyDescriptorDirty) {
       if (VALIDATION) {
@@ -428,18 +564,13 @@ public class VulkanRenderPass implements RenderPassBackend {
       assert this.pipeline != null;
 
       VulkanBindGroupLayout layout = this.pipeline.layout();
-      // Without VK_KHR_push_descriptor, write a fresh set from the encoder's per-submit pool and bind it
-      long descriptorSet = this.device.pushDescriptors() ? 0L : this.encoder.allocateDescriptorSet(layout.handle());
-      MemoryStack stack = MemoryStack.stackPush();
-
-      try {
+      try (MemoryStack stack = MemoryStack.stackPush()) {
         org.lwjgl.vulkan.VkWriteDescriptorSet.Buffer writes = VkWriteDescriptorSet.calloc(layout.entries().size(), stack);
 
         for (int i = 0; i < layout.entries().size(); i++) {
           VulkanBindGroupLayout.Entry entry = layout.entries().get(i);
           VkWriteDescriptorSet set = ((VkWriteDescriptorSet)writes.get()).sType$Default();
           set.dstBinding(i);
-          set.dstSet(descriptorSet);
           set.dstArrayElement(0);
           set.descriptorCount(1);
           if (entry.type() == VulkanBindGroupLayout.VulkanBindGroupEntryType.UNIFORM_BUFFER) {
@@ -472,6 +603,12 @@ public class VulkanRenderPass implements RenderPassBackend {
 
             if (valuex == null) {
               throw new IllegalStateException("Missing sampler " + entry.name());
+            }
+
+            // leaving the descriptors dirty skips the draw; forget the cached set so the next draw is checked again
+            if (VulkanDescriptorWrites.closed(valuex.view)) {
+              VulkanDynamicState.forgetDescriptors();
+              return;
             }
 
             org.lwjgl.vulkan.VkDescriptorImageInfo.Buffer imageInfo = VkDescriptorImageInfo.calloc(1, stack);
@@ -525,28 +662,18 @@ public class VulkanRenderPass implements RenderPassBackend {
           }
         }
 
-        if (descriptorSet == 0L) {
-          KHRPushDescriptor.vkCmdPushDescriptorSetKHR(
-            this.commandBuffer(), 0, this.pipeline.pipelineLayout(), 0, (org.lwjgl.vulkan.VkWriteDescriptorSet.Buffer)writes.flip()
-          );
+        writes.flip();
+        if (this.device.pushDescriptors()) {
+          KHRPushDescriptor.vkCmdPushDescriptorSetKHR(this.commandBuffer(), 0, this.pipeline.pipelineLayout(), 0, writes);
         } else {
-          VK12.vkUpdateDescriptorSets(this.device.vkDevice(), (org.lwjgl.vulkan.VkWriteDescriptorSet.Buffer)writes.flip(), null);
+          // without VK_KHR_push_descriptor, write a fresh set from the encoder's per-submit pool and bind it
+          long descriptorSet = this.encoder.allocateDescriptorSet(layout.handle());
+          for (int i = 0; i < writes.limit(); i++) {
+            writes.get(i).dstSet(descriptorSet);
+          }
+          VK12.vkUpdateDescriptorSets(this.device.vkDevice(), writes, null);
           VK12.vkCmdBindDescriptorSets(this.commandBuffer(), 0, this.pipeline.pipelineLayout(), 0, stack.longs(descriptorSet), null);
         }
-      } catch (Throwable var16) {
-        if (stack != null) {
-          try {
-            stack.close();
-          } catch (Throwable var13) {
-            var16.addSuppressed(var13);
-          }
-        }
-
-        throw var16;
-      }
-
-      if (stack != null) {
-        stack.close();
       }
 
       this.anyDescriptorDirty = false;
@@ -556,7 +683,7 @@ public class VulkanRenderPass implements RenderPassBackend {
   public void writeTimestamp(final GpuQueryPool pool, final int index) {
     long queryPool = ((VulkanQueryPool)pool).vkQueryPool();
     VK12.vkResetQueryPool(this.device.vkDevice(), queryPool, index, 1);
-    KHRSynchronization2.vkCmdWriteTimestamp2KHR(this.commandBuffer(), 65536L, queryPool, index);
+    VulkanSync.writeTimestamp(this.commandBuffer(), 65536L, queryPool, index);
   }
 
   private boolean closed;
@@ -566,6 +693,7 @@ public class VulkanRenderPass implements RenderPassBackend {
     if (!this.closed) {
       this.closed = true;
       this.encoder.submitRenderPass();
+      this.release();
     }
   }
 

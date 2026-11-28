@@ -19,6 +19,7 @@ import org.objectweb.asm.tree.LabelNode;
 import org.objectweb.asm.tree.LdcInsnNode;
 import org.objectweb.asm.tree.MethodInsnNode;
 import org.objectweb.asm.tree.MethodNode;
+import org.objectweb.asm.tree.TryCatchBlockNode;
 import org.objectweb.asm.tree.TypeInsnNode;
 import org.objectweb.asm.tree.VarInsnNode;
 import com.llamalad7.mixinextras.utils.MixinInternals;
@@ -81,7 +82,7 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
 
     private static volatile ClassNode skyboxifyRenderer;
     private static boolean skyboxifyFarSky;
-    private static final String[] FAR_SKY_MIXINS = {".cirrus.MixinCirrusVertexBuffer", ".cirrus.MixinCirrusSkyRenderer", ".nuit.MixinNuitRenderBackend", ".nuit.MixinNuitSkyDisc"};
+    private static final String[] FAR_SKY_MIXINS = {".cirrus.MixinCirrusVertexBuffer", ".cirrus.MixinCirrusSkyRenderer", ".nuit.MixinNuitRenderBackend", ".nuit.MixinNuitSkyDisc", ".dh.MixinDhBlazeMetaRenderer", ".dh.MixinDhGlMetaRenderer", ".dh.MixinDhGlShader"};
     private static final List<ClassNode> FAR_SKY_TARGETS = new CopyOnWriteArrayList<>();
     private static final Map<String, Boolean> FAR_SKY_HOOKED = new ConcurrentHashMap<>();
 
@@ -130,10 +131,31 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
             Map.entry("VulkanDescriptorWrite", new String[]{"vitrail"})
     );
 
+    private static final boolean GPU_PROFILER = Boolean.getBoolean("polydium.gpuProfiler");
+
     private static final String[] OPT_IN = {"UnfocusedFullscreenThrottle"};
 
+    private static boolean sodiumVulkanWarned;
+
+    //? if >= 1.21.11 && < 26.2 {
+    /*public static final boolean SODIUM_BLOCKS_VULKAN = !SODIUM_VERSION.isEmpty() && !SODIUM_V08 && !SODIUM_PERF;
+    *///?}
+
     private static boolean vulkanBackend() {
-        return !isDisabled("VulkanBackendList") && (contains(ENABLED, "VulkanBackendList") || EarlyVulkan.vulkanAtStartup());
+        if (isDisabled("VulkanBackendList"))
+            return false;
+        //? if >= 1.21.11 && < 26.2 {
+        /*// Before vulkanAtStartup, which would count an unclean OpenGL start here as a failed Vulkan start
+        if (SODIUM_BLOCKS_VULKAN) {
+            if (!sodiumVulkanWarned) {
+                sodiumVulkanWarned = true;
+                if (contains(ENABLED, "VulkanBackendList") || "vulkan".equals(EarlyVulkan.graphicsApi()))
+                    LoggerFactory.getLogger("polydium/vulkan").warn("Sodium {} has no Vulkan support in Polydium, staying on OpenGL. Update Sodium to use Vulkan", SODIUM_VERSION);
+            }
+            return false;
+        }
+        *///?}
+        return contains(ENABLED, "VulkanBackendList") || EarlyVulkan.vulkanAtStartup();
     }
 
     public static boolean skyboxifyFarSky() {
@@ -230,6 +252,14 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
             Map.entry("OcclusionCull", new String[]{"OcclusionRegion", "OcclusionListAccessor"}),
             Map.entry("ImmediateDrawRing", new String[]{"ImmediateDrawRingSeparate", "ImmediateDrawRingEmulated", "ImmediateDrawRingFrame", "ImmediateDrawRingClose"}),
             Map.entry("EntityCullingBlockEntityBox", new String[]{"MixinBlockEntityCullBox"}),
+            Map.entry("EntityCullingPrefetch", new String[]{"EntityCullingBlockEntityBox", "MixinBlockEntityCullBox", "EntityCullingPrefetchChunk"}),
+            Map.entry("ParticleLightBatch", new String[]{"ParticleLightDrain", "ParticleLightSourceInvoker", "ParticleLevelAccessor"}),
+            Map.entry("ParticleCoreAsyncThreshold", new String[]{"ParticleSoundClientThread"}),
+            Map.entry("PreparedFrameRecover", new String[]{"PreparedFrameAccessor", "StagedVertexBufferAccessor"}),
+            Map.entry("IrisShadowOutlineDrop", new String[]{"BufferSourceAccessor", "OutlineBufferSourceAccessor"}),
+            Map.entry("SpriteMipUpscale", new String[]{"SpriteContentsAccessor", "SpriteContentsUpscale"}),
+            Map.entry("ItemModelUpscale", new String[]{"SpriteContentsUpscale"}),
+            Map.entry("BobbySkyFog", new String[]{"BobbySkyFogUpdate"}),
             //? if < 1.21.10 {
             /*Map.entry("OpaqueSpriteParticle", new String[]{"SpriteContentsTransparency", "OpaqueParticleRenderOrder"}),
             *///?} else {
@@ -237,7 +267,11 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
             //?}
             Map.entry("OpaqueItemCutout", new String[]{"SpriteContentsTransparency", "ItemTintLayerAccessor"}),
             Map.entry("GlIndirectTerrainBatch", new String[]{"GlRenderPassIrisTessellation"}),
+            Map.entry("GlIndirectTerrainPrepare", new String[]{"GlIndirectTerrainBatch"}),
+            Map.entry("GlIndirectTerrainQueue", new String[]{"GlIndirectTerrainPrepare", "GlIndirectTerrainBatch", "GlRenderPassIrisTessellation"}),
             Map.entry("CullTreeRelease", new String[]{"CullTaskTreePool"}),
+            Map.entry("OitlessRenderTypeFallback", new String[]{"RenderTypeSetupAccessor", "RenderSetupOitAccessor"}),
+            Map.entry("ParticleAirCollision", new String[]{"ParticleCollisionReach", "ParticleCollisionReachSection", "ParticleCollisionReachChunk", "ParticleCollisionReachViewRadius", "EntityCollideShapesInvoker"}),
             //? if >= 1.21.4 {
             Map.entry("SkinTextureNoPackProbe", new String[]{"TextureManagerAccessor"})
             //?} else {
@@ -364,6 +398,9 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
 
     @Override
     public boolean shouldApplyMixin(String targetClassName, String mixinClassName) {
+        if (!GPU_PROFILER && (mixinClassName.contains(".gpuprofile.") || mixinClassName.contains("MixinGpuProfile")))
+            return false;
+
         if (isDisabled(mixinClassName))
             return false;
 
@@ -382,6 +419,9 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
         if ((mixinClassName.contains("MixinOcclusion") || mixinClassName.contains("WaitMeter")) && isDisabled("OcclusionCull"))
             return false;
 
+        if (mixinClassName.contains("ParticleCollisionReach") && isDisabled("ParticleAirCollision"))
+            return false;
+
         if (mixinClassName.contains("VulkanBackendList") && !vulkanBackend())
             return false;
 
@@ -389,7 +429,25 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.endsWith(".MixinEtfSubmitDataPool") && !Mods.loadedBefore("entity_texture_features", "7.2.7"))
             return false;
 
+        if (mixinClassName.contains(".perf.etf.") && (!Mods.loaded("entity_texture_features") || Mods.loadedBefore("entity_texture_features", "7.2.0")))
+            return false;
+
+        if (mixinClassName.contains(".perf.emf.") && (!Mods.loaded("entity_model_features") || Mods.loadedBefore("entity_model_features", "3.3.0")))
+            return false;
+
         if (mixinClassName.endsWith(".MixinGammaOptionGate") && !Mods.loaded("gammautils"))
+            return false;
+
+        if (mixinClassName.contains(".perf.immediatelyfast.") && !Mods.loaded("immediatelyfast"))
+            return false;
+
+        if (mixinClassName.contains(".perf.polytone.") && !Mods.loaded("polytone"))
+            return false;
+
+        if (mixinClassName.contains(".compat.mountopacity.") && (!Mods.loaded("mountopacity") || Mods.loadedBefore("mountopacity", "1.1.0")))
+            return false;
+
+        if (mixinClassName.contains(".perf.ixeris.") && !Mods.loaded("ixeris"))
             return false;
 
         if (mixinClassName.endsWith(".MixinDynamicLightOptimisticRead") && !Mods.loaded("lambdynlights"))
@@ -407,23 +465,53 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.endsWith(".MixinLeafCullScratchPos") && !Mods.loaded("cull-fewer-leaves"))
             return false;
 
-        if ((mixinClassName.endsWith(".MixinClientLightBudget") || mixinClassName.endsWith(".MixinClientLightBudgetTick") || mixinClassName.endsWith(".MixinChunkLoadDirtyOnce")) && !Mods.loaded("scalablelux"))
+        if (mixinClassName.contains(".lambdabettergrass.") && !Mods.loaded("lambdabettergrass"))
+            return false;
+
+        if (mixinClassName.endsWith(".MixinExpandedCylindricalGate") && !Mods.loaded("sodium-extra"))
+            return false;
+
+        if (mixinClassName.endsWith(".MixinTierTaggerModeCache") && !Mods.loaded("tiertagger") && !Mods.loaded("tier-tagger"))
+            return false;
+
+        if (mixinClassName.contains(".perf.shieldstatus.") && !Mods.loaded("shieldstatus"))
+            return false;
+
+        if (mixinClassName.endsWith(".MixinSkyLightSourcesUpdate") && !Mods.loadedBefore("scalablelux", "0.3.0-alpha"))
+            return false;
+
+        if ((mixinClassName.endsWith(".MixinClientLightBudget") || mixinClassName.endsWith(".MixinClientLightBudgetTick") || mixinClassName.endsWith(".MixinClientLightBudgetFlush") || mixinClassName.endsWith(".MixinSkyLightSourcesFallback") || mixinClassName.endsWith(".MixinChunkLoadDirtyOnce")) && !Mods.loaded("scalablelux"))
             return false;
 
         if ((mixinClassName.endsWith(".MixinLightNibbleView") || mixinClassName.endsWith(".MixinClonedLightView")) && !Mods.loaded("scalablelux"))
             return false;
 
-        if ((mixinClassName.endsWith(".MixinParticleCoreFinalizeCycle") || mixinClassName.endsWith(".MixinParticleCoreFinalizeDead") || mixinClassName.endsWith(".MixinParticleCoreLightCacheRead") || mixinClassName.endsWith(".MixinParticleTickOverlap") || mixinClassName.endsWith(".MixinParticleTickOverlapFrame") || mixinClassName.contains(".MixinParticleExtractDefer")) && !Mods.loaded("particle_core"))
+        if ((mixinClassName.endsWith(".MixinParticleCoreFinalizeCycle") || mixinClassName.endsWith(".MixinParticleCoreFinalizeDead") || mixinClassName.endsWith(".MixinParticleCoreLightCacheRead") || mixinClassName.endsWith(".MixinParticleTickOverlap") || mixinClassName.endsWith(".MixinParticleTickOverlapFrame") || mixinClassName.contains(".MixinParticleExtractDefer") || mixinClassName.endsWith(".MixinParticleCoreAsyncThreshold") || mixinClassName.endsWith(".MixinParticleGroupVanillaOnly")) && !Mods.loaded("particle_core"))
             return false;
 
-        if ((mixinClassName.endsWith(".MixinParticleLightBatch") || mixinClassName.endsWith(".MixinParticleLightDrain") || mixinClassName.endsWith(".ParticleLightSourceInvoker"))
+        if ((mixinClassName.endsWith(".MixinParticleTickOverlap") || mixinClassName.endsWith(".MixinParticleTickOverlapFrame") || mixinClassName.contains(".MixinParticleExtractDefer")) && Mods.loaded("smart_particles"))
+            return false;
+
+        if (mixinClassName.endsWith(".MixinParticleCoreAsyncThreshold") && Mods.loaded("lambdynlights") && isDisabled("org.polyfrost.polydium.mixin.client.perf.lambdynlights.MixinParticleLightBatch"))
+            return false;
+
+        if (mixinClassName.endsWith(".MixinParticleCoreAsyncThreshold") && (Mods.loaded("eg_particle_interactions") || Mods.loaded("particular") || Mods.loaded("ripple") || Mods.loaded("smart_particles")))
+            return false;
+
+        if ((mixinClassName.endsWith(".MixinParticleLightBatch") || mixinClassName.endsWith(".MixinParticleLightDrain") || mixinClassName.endsWith(".ParticleLightSourceInvoker") || mixinClassName.endsWith(".ParticleLevelAccessor"))
             && !(Mods.loaded("lambdynlights") && Mods.loaded("particle_core")))
             return false;
 
         if (mixinClassName.endsWith(".MixinC2meSamplePoolKeep") && !Mods.loaded("c2me-opts-allocs"))
             return false;
 
-        if ((mixinClassName.endsWith(".MixinEntityCullingBlockEntityBox") || mixinClassName.endsWith(".MixinBlockEntityCullBox")) && !Mods.loaded("entityculling"))
+        if (mixinClassName.endsWith(".MixinReplayEntityTickets") && !Mods.loaded("flashback"))
+            return false;
+
+        if (mixinClassName.contains(".MixinBobbySkyFog") && !Mods.loaded("bobby"))
+            return false;
+
+        if ((mixinClassName.endsWith(".MixinEntityCullingBlockEntityBox") || mixinClassName.endsWith(".MixinBlockEntityCullBox") || mixinClassName.contains(".MixinEntityCullingPrefetch")) && !Mods.loaded("entityculling"))
             return false;
 
         if (mixinClassName.endsWith(".MixinBlockModelHookPrecheck") && !Mods.loaded("obe") && !Mods.loaded("overflowanimations"))
@@ -453,9 +541,15 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
         if (mixinClassName.endsWith("MixinVulkanBackendListImGui") && !Mods.loaded("flashback") && !Mods.loaded("axiom"))
         return false;
 
+        if (mixinClassName.endsWith("MixinVulkanBackendListFlashbackExport") && !Mods.loaded("flashback"))
+            return false;
+
         if (mixinClassName.startsWith(SODIUM_VULKAN_PACKAGE))
             return SODIUM_V08 ? !Arrays.asList(SODIUM_VULKAN_09_ONLY).contains(mixinClassName.substring(SODIUM_VULKAN_PACKAGE.length()))
                 : SODIUM_PERF && !mixinClassName.contains("Sodium08");
+
+        if (mixinClassName.endsWith(".MixinSodiumVisibleChunkCount"))
+            return Mods.loaded("sodium");
 
         if (!mixinClassName.startsWith(SODIUM_PERF_PACKAGE))
             return true;
@@ -478,7 +572,7 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
         if (Mods.loaded("iris"))
             syncIrisBackend();
         //?}
-        if (!isDisabled("OperationInliner") && (Mods.loaded("particle_core") || Mods.loaded("mountopacity") || Mods.loaded("overflowparticles") || Mods.loaded("lambdynlights") || Mods.loaded("obe") || Mods.loaded("entityculling")))
+        if (!isDisabled("OperationInliner") && (Mods.loaded("particle_core") || Mods.loaded("mountopacity") || Mods.loaded("overflowparticles") || Mods.loaded("lambdynlights") || Mods.loaded("obe") || Mods.loaded("entityculling") || Mods.loaded("entity_model_features")))
             MixinInternals.registerExtension(new OperationInliner("particle_core", "mountopacity", "overflowparticles", "obe", "inline"));
         if (!isDisabled("LocalRefHoister") && Mods.loaded("sodium"))
             MixinInternals.registerExtension(new LocalRefHoister());
@@ -578,10 +672,33 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
             return;
         }
 
+        if (mixinClassName.endsWith(".MixinParticleLightDrain") || mixinClassName.endsWith(".MixinParticleCoreFinalizeDead")) {
+            for (MethodNode method : targetClass.methods)
+                if (method.name.endsWith("asyncParticleTicking") && method.desc.startsWith("(Ljava/util/Map;Ljava/util/function/BiConsumer;"))
+                    trackParticleCoreTasks(method);
+            return;
+        }
+
+        if (mixinClassName.endsWith(".MixinParticleCoreAsyncThreshold")) {
+            for (MethodNode method : targetClass.methods)
+                if (method.name.endsWith("asyncParticleTicking") && method.desc.startsWith("(Ljava/util/Map;Ljava/util/function/BiConsumer;")) {
+                    lowerParticleCoreAsyncThreshold(method);
+                    trackParticleCoreTasks(method);
+                }
+            return;
+        }
+
         if (mixinClassName.endsWith(".MixinChunkLoadDirtyOnce")) {
             for (MethodNode method : targetClass.methods)
                 if (method.name.endsWith("$postChunkLoadHook"))
                     chunkLoadDirtyOnce(targetClass, method);
+            return;
+        }
+
+        if (mixinClassName.endsWith(".MixinExpandedCylindricalGate")) {
+            for (MethodNode method : targetClass.methods)
+                if (method.name.equals("processQueue"))
+                    gateExpandedCylindricalTraversal(targetClass, method);
             return;
         }
 
@@ -1357,10 +1474,57 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
         method.instructions.set(allOf, new MethodInsnNode(Opcodes.INVOKESTATIC, overlap, "allOf", "([Ljava/util/concurrent/CompletableFuture;Ljava/lang/Object;)Ljava/util/concurrent/CompletableFuture;", false));
         method.instructions.insertBefore(iterator, new VarInsnNode(Opcodes.ALOAD, 0));
         method.instructions.set(iterator, new MethodInsnNode(Opcodes.INVOKESTATIC, overlap, "iterator", "(Ljava/util/List;Ljava/lang/Object;)Ljava/util/Iterator;", false));
-        for (AbstractInsnNode insn : method.instructions)
+        trackParticleCoreTasks(method);
+    }
+
+    private static void trackParticleCoreTasks(MethodNode method) {
+        String overlap = "org/polyfrost/polydium/client/perf/ParticleTickOverlap";
+        boolean tracked = false;
+        for (AbstractInsnNode insn : method.instructions) {
             if (insn instanceof MethodInsnNode call && call.getOpcode() == Opcodes.INVOKESTATIC && call.owner.equals("java/util/concurrent/CompletableFuture")
-                    && call.name.equals("supplyAsync") && call.desc.equals("(Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;"))
+                    && call.name.equals("supplyAsync") && call.desc.equals("(Ljava/util/function/Supplier;)Ljava/util/concurrent/CompletableFuture;")) {
                 call.owner = overlap;
+                tracked = true;
+            }
+        }
+        if (!tracked)
+            return;
+        method.instructions.insert(new MethodInsnNode(Opcodes.INVOKESTATIC, overlap, "joinLaunched", "()V", false));
+        for (TryCatchBlockNode block : method.tryCatchBlocks) {
+            if (!"java/lang/Exception".equals(block.type))
+                continue;
+            AbstractInsnNode at = block.handler;
+            while (at.getNext() != null && at.getNext().getOpcode() < 0)
+                at = at.getNext();
+            method.instructions.insert(at, new MethodInsnNode(Opcodes.INVOKESTATIC, overlap, "awaitWorkers", "()V", false));
+        }
+    }
+
+    private static void lowerParticleCoreAsyncThreshold(MethodNode method) {
+        List<MethodInsnNode> sizes = new ArrayList<>();
+        List<VarInsnNode> entries = new ArrayList<>();
+        for (AbstractInsnNode insn : method.instructions) {
+            if (!(insn instanceof MethodInsnNode size) || !size.desc.equals("()I") || size.getNext() == null || size.getNext().getOpcode() != Opcodes.I2F)
+                continue;
+            AbstractInsnNode prev = size.getPrevious();
+            if (prev != null && prev.getOpcode() == Opcodes.CHECKCAST)
+                prev = prev.getPrevious();
+            if (prev instanceof MethodInsnNode getValue && getValue.owner.equals("java/util/Map$Entry") && getValue.name.equals("getValue")
+                    && getValue.getPrevious() instanceof VarInsnNode entry && entry.getOpcode() == Opcodes.ALOAD) {
+                sizes.add(size);
+                entries.add(entry);
+            }
+        }
+        if (sizes.size() != 2) {
+            LoggerFactory.getLogger("polydium/perf").warn("Particle Core's async tick has {} group size checks instead of 2, leaving its async threshold as is", sizes.size());
+            return;
+        }
+        for (int i = 0; i < 2; i++) {
+            InsnList adjust = new InsnList();
+            adjust.add(new VarInsnNode(Opcodes.ALOAD, entries.get(i).var));
+            adjust.add(new MethodInsnNode(Opcodes.INVOKESTATIC, "org/polyfrost/polydium/client/perf/ParticleTickOverlap", "asyncSize", "(ILjava/util/Map$Entry;)I", false));
+            method.instructions.insert(sizes.get(i), adjust);
+        }
     }
 
     private static void chunkLoadDirtyOnce(ClassNode owner, MethodNode method) {
@@ -1379,6 +1543,52 @@ public class PolydiumMixinPlugin implements IMixinConfigPlugin {
                 method.instructions.remove(flag);
                 return;
             }
+        }
+    }
+
+    public static void gateExpandedCylindricalTraversal(ClassNode owner, MethodNode method) {
+        String fog = "me/flashyreese/mods/sodiumextra/client/fog/FogDistanceHelper";
+        for (AbstractInsnNode insn : method.instructions.toArray()) {
+            if (!(insn instanceof MethodInsnNode handler) || !handler.owner.equals(owner.name) || !handler.name.endsWith("allowExpandedCylindricalVerticalTraversal")
+                    || !handler.desc.equals("(Lorg/spongepowered/asm/mixin/injection/invoke/arg/Args;)V"))
+                continue;
+            AbstractInsnNode pack = handler.getPrevious();
+            while (pack instanceof InsnNode || pack instanceof VarInsnNode)
+                pack = pack.getPrevious();
+            if (!(pack instanceof MethodInsnNode of) || of.getOpcode() != Opcodes.INVOKESTATIC || !of.name.equals("of"))
+                continue;
+            AbstractInsnNode next = handler.getNext();
+            while (next instanceof InsnNode || next instanceof MethodInsnNode call && call.owner.equals(of.owner))
+                next = next.getNext();
+            if (!(next instanceof MethodInsnNode neighbors) || !neighbors.name.equals("visitNeighbors")
+                    || !Arrays.equals(Type.getArgumentTypes(neighbors.desc), Type.getArgumentTypes(of.desc)))
+                continue;
+
+            LabelNode plain = new LabelNode();
+            InsnList gate = new InsnList();
+            if (handler.getOpcode() == Opcodes.INVOKESTATIC) {
+                Type[] params = Type.getArgumentTypes(method.desc);
+                if ((method.access & Opcodes.ACC_STATIC) == 0 || params.length < 3 || !params[2].equals(Type.FLOAT_TYPE))
+                    continue;
+                gate.add(new VarInsnNode(Opcodes.FLOAD, 2));
+                gate.add(new MethodInsnNode(Opcodes.INVOKESTATIC, fog, "isExpandedCylindricalCullDistance", "(F)Z", false));
+                gate.add(new JumpInsnNode(Opcodes.IFEQ, plain));
+            } else {
+                String[] distances = {"searchDistanceRegular", "searchDistanceLocal"};
+                if ((method.access & Opcodes.ACC_STATIC) != 0 || !Arrays.stream(distances).allMatch(name -> owner.fields.stream().anyMatch(field -> field.name.equals(name) && field.desc.equals("F"))))
+                    continue;
+                LabelNode run = new LabelNode();
+                for (String name : distances) {
+                    gate.add(new VarInsnNode(Opcodes.ALOAD, 0));
+                    gate.add(new FieldInsnNode(Opcodes.GETFIELD, owner.name, name, "F"));
+                    gate.add(new MethodInsnNode(Opcodes.INVOKESTATIC, fog, "isExpandedCylindricalCullDistance", "(F)Z", false));
+                    gate.add(new JumpInsnNode(Opcodes.IFNE, run));
+                }
+                gate.add(new JumpInsnNode(Opcodes.GOTO, plain));
+                gate.add(run);
+            }
+            method.instructions.insertBefore(of, gate);
+            method.instructions.insertBefore(neighbors, plain);
         }
     }
 

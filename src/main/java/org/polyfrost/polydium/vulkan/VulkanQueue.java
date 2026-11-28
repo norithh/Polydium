@@ -5,7 +5,6 @@ import java.util.List;
 import java.util.Objects;
 import org.lwjgl.PointerBuffer;
 import org.lwjgl.system.MemoryStack;
-import org.lwjgl.vulkan.KHRSynchronization2;
 import org.lwjgl.vulkan.VK12;
 import org.lwjgl.vulkan.VkCommandBuffer;
 import org.lwjgl.vulkan.VkCommandBufferSubmitInfo;
@@ -13,6 +12,7 @@ import org.lwjgl.vulkan.VkQueue;
 import org.lwjgl.vulkan.VkSemaphoreSubmitInfo;
 import org.lwjgl.vulkan.VkSubmitInfo2;
 import org.lwjgl.vulkan.VkSubmitInfo2.Buffer;
+import org.polyfrost.polydium.client.perf.VulkanSync;
 
 public record VulkanQueue(VkQueue vkQueue, int queueFamilyIndex) {
   public VulkanQueue(final VulkanDevice device, final int queueFamilyIndex, final int queueIndex) {
@@ -147,7 +147,7 @@ public record VulkanQueue(VkQueue vkQueue, int queueFamilyIndex) {
         }
 
         submits.position(0);
-        KHRSynchronization2.vkQueueSubmit2KHR(VulkanQueue.this.vkQueue, submits, 0L);
+        VulkanSync.queueSubmit(VulkanQueue.this.vkQueue, submits, 0L);
         this.closed = true;
       } catch (Throwable var9) {
         if (stack != null) {

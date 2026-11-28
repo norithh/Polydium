@@ -5,6 +5,7 @@ import dev.kikugie.loomx.LoomCompatDependencyExtension
 import dev.kikugie.loomx.LoomCompatProjectExtension
 import dev.kikugie.stonecutter.build.StonecutterBuildExtension
 import net.fabricmc.loom.api.LoomGradleExtensionAPI
+import net.fabricmc.loom.task.NestJarsAction
 import net.fabricmc.loom.task.prod.ClientProductionRunTask
 import net.ltgt.gradle.errorprone.errorprone
 import org.gradle.api.tasks.testing.logging.TestExceptionFormat
@@ -18,6 +19,8 @@ plugins {
     id("me.modmuss50.mod-publish-plugin") version "2.2.0"
     id("dev.detekt") version "2.0.0-alpha.6"
     id("net.ltgt.errorprone") version "5.1.1"
+    id("com.diffplug.spotless") version "8.11.0"
+    checkstyle
 }
 
 val stonecutter = extensions.getByName("stonecutter") as StonecutterBuildExtension
@@ -103,6 +106,7 @@ if (stonecutter.current.parsed < "26.3") {
 
 val vulkanBackport = stonecutter.current.parsed >= "1.21.11" && stonecutter.current.parsed < "26.2"
 if (stonecutter.current.parsed < "1.21.11") sourceSets.test { kotlin.exclude("**/RawGlTest.kt") }
+if (!vulkanBackport) sourceSets.test { kotlin.exclude("**/GlslRelaxerTest.kt") }
 if (!vulkanBackport) sourceSets.main {
     java.exclude(
         "org/polyfrost/polydium/vulkan/**",
@@ -197,11 +201,25 @@ dependencies {
     errorprone("com.google.errorprone:error_prone_core:${property("deps.errorprone")}")
 }
 
+spotless {
+    kotlin {
+        target("src/**/*.kt")
+        ktlint()
+    }
+}
+
 tasks.withType<JavaCompile>().configureEach {
     options.errorprone {
         disableAllChecks = true
         error("UnnecessarilyFullyQualified")
     }
+
+    val sourceSetName = sourceSets.find { it.compileJavaTaskName == name }!!.name
+    finalizedBy("checkstyle${sourceSetName.capitalize()}")
+}
+
+tasks.withType<KotlinCompile>().configureEach {
+    finalizedBy("spotlessKotlinCheck")
 }
 
 // the enabled Detekt rules need type resolution, which only the per-compilation tasks have
@@ -248,10 +266,12 @@ tasks.test {
 
 tasks.withType<ProcessResources>().configureEach {
     val modName = project.property("mod.name") as String
+    val sodiumMin = project.property("mod.sodium_min") as String
     inputs.property("modId", modId)
     inputs.property("modName", modName)
     inputs.property("modVersion", modVersion)
     inputs.property("minorMcVersion", minecraftPredicate)
+    inputs.property("sodiumMin", sodiumMin)
     filesMatching("fabric.mod.json") {
         expand(
             mapOf(
@@ -260,6 +280,7 @@ tasks.withType<ProcessResources>().configureEach {
                 "mod_version" to modVersion,
                 "mod_description" to "Client performance optimizations for OneClient",
                 "minor_mc_version" to minecraftPredicate,
+                "sodium_min" to sodiumMin,
             ),
         )
     }

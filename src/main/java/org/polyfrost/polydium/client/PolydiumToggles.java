@@ -39,6 +39,9 @@ public class PolydiumToggles {
     //? if >= 26.3
     @Toggle(title = "Sky In Main Pass", description = "On Vulkan, draws the deferred sky inside the main render pass instead of closing and reopening it.")
     public static boolean skyMainPass = true;
+    //? if >= 26.3
+    @Toggle(title = "Experimental Borderless", description = "On Windows, makes borderless fullscreen exactly the size of the monitor instead of 1px larger, so Windows can stop compositing it for higher FPS. Adaptive sync (G-Sync, FreeSync) will not work. Turn off if alt-tabbing causes black screens. Applies the next time fullscreen is entered.")
+    public static boolean experimentalBorderless = false;
     //? if >= 1.21.8
     @Toggle(title = "Occlusion Culling", description = "Skips chunk sections hidden behind nearer terrain when the GPU is the bottleneck.")
     public static boolean occlusionCulling = true;
@@ -76,6 +79,9 @@ public class PolydiumToggles {
     //? if >= 26.2
     @Toggle(title = "Nearest Plane Quad Order", description = "With Sodium, draws each terrain face direction's quads nearest plane first so the GPU shades fewer hidden faces. Applies to sections built after the change.")
     public static boolean nearestPlaneQuadOrder = true;
+    //? if >= 26.2
+    @Toggle(title = "Indirect Terrain Draws", description = "With Sodium on OpenGL, has the GPU read terrain draw commands from a buffer instead of passing each one through the driver.")
+    public static boolean glIndirectTerrain = true;
     //? if >= 26.2
     @Toggle(title = "Background Vertex Copy", description = "On Vulkan, copies the world's entity, text, item and particle vertices into GPU memory on a separate thread while terrain is prepared.")
     public static boolean backgroundVertexCopy = true;

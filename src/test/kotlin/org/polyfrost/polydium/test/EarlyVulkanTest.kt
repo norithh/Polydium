@@ -46,6 +46,11 @@ class EarlyVulkanTest {
         Files.deleteIfExists(configManagerOptions)
         gameDir.resolve("config/defaultoptions").toFile().deleteRecursively()
         System.clearProperty("polydium.disable")
+        gameDir.resolve("crash-reports").toFile().deleteRecursively()
+        Files.deleteIfExists(gameDir.resolve("logs/2026-11-12-2.log.gz"))
+        Files.deleteIfExists(gameDir.resolve("logs/2026-11-12-3.log.gz"))
+        Files.deleteIfExists(irisConfig)
+        Files.deleteIfExists(gameDir.resolve("logs/debug-2026-11-12-1.log.gz"))
         EarlyVulkan::class.java.getDeclaredField("vulkanAtStartup").apply { isAccessible = true }.set(null, null)
         //? if >= 26.2 {
         EarlyVulkan::class.java.getDeclaredField("irisLoaded").apply { isAccessible = true }.set(null, false)
@@ -297,10 +302,48 @@ class EarlyVulkanTest {
         Files.writeString(yosbrOptions, "version:${EarlyVulkan.BACKEND_FIX_VERSION}\nstartedCleanly:false\n")
         Files.writeString(options, "version:${EarlyVulkan.BACKEND_FIX_VERSION}\nfov:1.0\nstartedCleanly:false\n")
         EarlyVulkan.setGraphicsApi("vulkan")
+        EarlyVulkan.markVulkanStart(true)
 
         assertFalse(EarlyVulkan.vulkanAtStartup())
         assertTrue(EarlyVulkan.failed())
         assertEquals("default", EarlyVulkan.graphicsApi())
+    }
+
+    @Test
+    fun unfinishedStartAfterWorkingVulkanFallsBackOnce() {
+        val unclean = "version:${EarlyVulkan.BACKEND_FIX_VERSION}\nfov:1.0\nstartedCleanly:false\n"
+        Files.writeString(options, unclean)
+        EarlyVulkan.setGraphicsApi("vulkan")
+        EarlyVulkan.markVulkanWorked()
+        EarlyVulkan.markVulkanStart(true)
+
+        assertFalse(EarlyVulkan.vulkanAtStartup())
+        assertFalse(EarlyVulkan.failed())
+        assertEquals("vulkan", EarlyVulkan.graphicsApi())
+        assertFalse(EarlyVulkan.vulkanStartUnfinished())
+
+        resetStartupCheck()
+        Files.writeString(options, "version:${EarlyVulkan.BACKEND_FIX_VERSION}\nfov:1.0\nstartedCleanly:true\n")
+        assertTrue(EarlyVulkan.vulkanAtStartup())
+
+        resetStartupCheck()
+        Files.writeString(options, unclean)
+        assertFalse(EarlyVulkan.vulkanAtStartup())
+        assertTrue(EarlyVulkan.failed())
+        assertEquals("default", EarlyVulkan.graphicsApi())
+    }
+
+    private fun resetStartupCheck() =
+        EarlyVulkan::class.java.getDeclaredField("vulkanAtStartup").apply { isAccessible = true }.set(null, null)
+
+    @Test
+    fun uncleanStartOfAnotherBackendKeepsVulkan() {
+        Files.writeString(options, "version:${EarlyVulkan.BACKEND_FIX_VERSION}\nfov:1.0\nstartedCleanly:false\n")
+        EarlyVulkan.setGraphicsApi("vulkan")
+
+        assertFalse(EarlyVulkan.vulkanAtStartup())
+        assertFalse(EarlyVulkan.failed())
+        assertEquals("vulkan", EarlyVulkan.graphicsApi())
     }
 
     @Test
@@ -321,6 +364,429 @@ class EarlyVulkanTest {
         EarlyVulkan()
 
         assertEquals("vulkan", EarlyVulkan.graphicsApi())
+    }
+
+    private fun legacyFailure() {
+        Files.createDirectories(polydiumDir)
+        Files.writeString(marker, "failed")
+        EarlyVulkan.setGraphicsApi("default")
+    }
+
+    @Test
+    fun sodiumBlockedFailureRetriesOnce() {
+        legacyFailure()
+
+        EarlyVulkan.retrySodiumBlockedFailure()
+
+        assertEquals("sodium", Files.readString(marker))
+        EarlyVulkan()
+        assertTrue(EarlyVulkan.switchPending())
+
+        Files.writeString(marker, "failed")
+        EarlyVulkan.setGraphicsApi("default")
+        EarlyVulkan.retrySodiumBlockedFailure()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun currentFailureIsNotRetried() {
+        EarlyVulkan.markFailed("test")
+        EarlyVulkan.setGraphicsApi("default")
+        assertFalse(Files.exists(polydiumDir.resolve("sodium-retry")))
+
+        EarlyVulkan.retrySodiumBlockedFailure()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun failureIsGuardedWhenIrisRetryCannotBeWritten() {
+        Files.createDirectories(polydiumDir.resolve("iris-retry"))
+        EarlyVulkan.markFailed("test")
+        EarlyVulkan.setGraphicsApi("default")
+
+        EarlyVulkan.retrySodiumBlockedFailure()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun backendSavedBeforeFailureIsKept() {
+        legacyFailure()
+        Files.setLastModifiedTime(polydiumDir.resolve("graphics-api"), FileTime.from(Instant.now().minus(Duration.ofDays(2))))
+
+        EarlyVulkan.retrySodiumBlockedFailure()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun backendPickedAfterFailureIsKept() {
+        legacyFailure()
+        Files.setLastModifiedTime(marker, FileTime.from(Instant.now().minus(Duration.ofMinutes(1))))
+
+        EarlyVulkan.retrySodiumBlockedFailure()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    private val inputCrash = listOf(
+        "Description: Initializing game",
+        "",
+        "java.lang.RuntimeException: Exception while invoking method 'overlay'.",
+        "\tat knot//com.hamarb123.macos_input_fixes.client.ModernFabricReflectionHelper\$MethodImpl.invoke(ModernFabricReflectionHelper.java:454)",
+        "\tat knot//net.minecraft.client.Minecraft.scrollCallback(MinecraftMixin.java:109)",
+        "\tat knot//org.lwjgl.system.JNI.invokeV(JNI.java:1722)",
+        "\tat knot//org.lwjgl.sdl.SDLEvents.SDL_PumpEvents(SDLEvents.java:194)",
+        "\tat knot//com.mojang.blaze3d.platform.SDLEventHandler.flushInputEvents(SDLEventHandler.java:62)",
+        "\tat knot//net.minecraft.client.Minecraft.<init>(Minecraft.java:578)",
+        "Caused by: java.lang.NullPointerException",
+        "\tat java.base/java.lang.invoke.MethodHandle.invokeWithArguments(MethodHandle.java:735)",
+        "\t... 10 more",
+        "",
+        "A detailed walkthrough of the error, its code path and all known details is as follows:",
+        "\tat knot//com.mojang.blaze3d.vulkan.VulkanDevice.submit(VulkanDevice.java:1)",
+    )
+
+    private val vulkanCrash = listOf(
+        "Description: Initializing game",
+        "",
+        "java.lang.IllegalStateException: vkCreateDevice failed",
+        "\tat knot//com.mojang.renderpearl.backend.vulkan.VulkanBackend.createDevice(VulkanBackend.java:80)",
+        "\tat knot//net.minecraft.client.Minecraft.<init>(Minecraft.java:500)",
+        "",
+        "A detailed walkthrough of the error, its code path and all known details is as follows:",
+    )
+
+    @Test
+    fun crashesInsideTheEventPumpAreNotRenderCrashes() {
+        assertFalse(EarlyVulkan.renderCrashReport(inputCrash))
+        assertTrue(EarlyVulkan.renderCrashReport(vulkanCrash))
+        assertFalse(EarlyVulkan.renderCrashReport(listOf(
+            "\tat net.minecraft.client.MouseHandler.onScroll(MouseHandler.java:1)",
+            "\tat org.lwjgl.glfw.GLFWScrollCallbackI.callback(GLFWScrollCallbackI.java:1)",
+            "\tat org.lwjgl.glfw.GLFW.glfwPollEvents(GLFW.java:1)",
+            "\tat com.mojang.blaze3d.systems.RenderSystem.pollEvents(RenderSystem.java:1)",
+        )))
+
+        assertTrue(EarlyVulkan.renderCrashReport(listOf(
+            "\tat com.mojang.blaze3d.platform.Window.defaultErrorCallback(Window.java:1)",
+            "\tat org.lwjgl.glfw.GLFWErrorCallbackI.callback(GLFWErrorCallbackI.java:1)",
+            "\tat org.lwjgl.glfw.GLFW.glfwCreateWindow(GLFW.java:1)",
+        )))
+
+        val pump = StackTraceElement("org.lwjgl.sdl.SDLEvents", "SDL_PumpEvents", null, 0)
+        val handler = StackTraceElement("com.mojang.blaze3d.platform.SDLEventHandler", "flushInputEvents", null, 0)
+        val backend = StackTraceElement("com.mojang.renderpearl.backend.vulkan.VulkanBackend", "createDevice", null, 0)
+        assertFalse(EarlyVulkan.renderCrash(RuntimeException().apply { stackTrace = arrayOf(pump, handler) }))
+        assertTrue(EarlyVulkan.renderCrash(RuntimeException().apply { stackTrace = arrayOf(backend, pump) }))
+    }
+
+    private fun failAfterCrash(report: List<String>): Path {
+        legacyFailure()
+        val file = gameDir.resolve("crash-reports/crash-2026-11-12_13.14.30-client.txt")
+        Files.createDirectories(file.parent)
+        Files.write(file, report)
+        Files.setLastModifiedTime(file, beforeLaunch(Duration.ofMinutes(4)))
+        rotatedLog("2026-11-12-2.log.gz", beforeLaunch(Duration.ofSeconds(40)))
+        Files.setLastModifiedTime(marker, beforeLaunch(Duration.ofSeconds(30)))
+        return file
+    }
+
+    private val launchedAt = ProcessHandle.current().info().startInstant().get()
+
+    private fun beforeLaunch(by: Duration) = FileTime.from(launchedAt.minus(by))
+
+    private fun rotatedLog(name: String, at: FileTime) {
+        val log = gameDir.resolve("logs/$name")
+        Files.createDirectories(log.parent)
+        Files.writeString(log, "")
+        Files.setLastModifiedTime(log, at)
+    }
+
+    @Test
+    fun reportFromAnEarlierLaunchKeepsFailure() {
+        failAfterCrash(inputCrash)
+        rotatedLog("2026-11-12-3.log.gz", beforeLaunch(Duration.ofMinutes(2)))
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun debugLogRotationIsNotAnotherLaunch() {
+        failAfterCrash(inputCrash)
+        rotatedLog("debug-2026-11-12-1.log.gz", beforeLaunch(Duration.ofSeconds(35)))
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.switchPending())
+    }
+
+    @Test
+    fun brokenFileInCrashDirDoesNotStopRecheck() {
+        assumeFalse(System.getProperty("os.name").startsWith("Windows"))
+        failAfterCrash(inputCrash)
+        Files.createSymbolicLink(gameDir.resolve("crash-reports/crash-dangling-client.txt"), gameDir.resolve("missing"))
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.switchPending())
+    }
+
+    @Test
+    fun leftoverIrisConfigWithoutIrisDoesNotBlockRecheck() {
+        failAfterCrash(inputCrash)
+        Files.createDirectories(irisConfig.parent)
+        Files.writeString(irisConfig, "enableShaders=true\nshaderPack=BSL.zip\n")
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.switchPending())
+    }
+
+    @Test
+    fun nonRenderStartupCrashRetriesVulkanOnce() {
+        failAfterCrash(inputCrash)
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.switchPending())
+
+        EarlyVulkan.markFailed("test")
+        EarlyVulkan.setGraphicsApi("default")
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    private fun crashAfterUncleanStart(report: List<String>) {
+        EarlyVulkan.setGraphicsApi("vulkan")
+        EarlyVulkan.markVulkanStart(true)
+        Files.write(options, listOf("version:${EarlyVulkan.BACKEND_FIX_VERSION}", "preferredGraphicsBackend:\"vulkan\"", "startedCleanly:false"))
+        Files.setLastModifiedTime(options, FileTime.from(Instant.now().minus(Duration.ofMinutes(1))))
+        val file = gameDir.resolve("crash-reports/crash-2026-11-12_13.14.30-client.txt")
+        Files.createDirectories(file.parent)
+        Files.write(file, report)
+    }
+
+    @Test
+    fun nonRenderCrashFromOlderBuildIsNotAFailedStart() {
+        crashAfterUncleanStart(inputCrash)
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.vulkanAtStartup())
+        assertFalse(EarlyVulkan.failed())
+        assertTrue(Files.readAllLines(options).contains("startedCleanly:true"))
+    }
+
+    @Test
+    fun nativeOutOfMemoryIsNotAFailedStart() {
+        crashAfterUncleanStart(listOf())
+        Files.delete(gameDir.resolve("crash-reports/crash-2026-11-12_13.14.30-client.txt"))
+        Files.writeString(gameDir.resolve("crash-reports/hs_err_pid1.log"),
+            "#\n# There is insufficient memory for the Java Runtime Environment to continue.\n# Native memory allocation (mmap) failed to map 461373440 bytes. Error detail: G1 virtual space\n")
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.vulkanAtStartup())
+        assertFalse(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun renderCrashWinsOverNativeOutOfMemory() {
+        crashAfterUncleanStart(vulkanCrash)
+        Files.writeString(gameDir.resolve("crash-reports/hs_err_pid1.log"),
+            "# There is insufficient memory for the Java Runtime Environment to continue.\n")
+
+        EarlyVulkan()
+
+        assertFalse(EarlyVulkan.vulkanAtStartup())
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun unreadableNativeLogIsSkipped() {
+        crashAfterUncleanStart(listOf())
+        Files.delete(gameDir.resolve("crash-reports/crash-2026-11-12_13.14.30-client.txt"))
+        Files.createDirectory(gameDir.resolve("crash-reports/hs_err_pid2.log"))
+        Files.writeString(gameDir.resolve("crash-reports/hs_err_pid1.log"),
+            "# There is insufficient memory for the Java Runtime Environment to continue.\n")
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.vulkanAtStartup())
+        assertFalse(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun truncatedReportIsAFailedStart() {
+        crashAfterUncleanStart(listOf("Description: Initializing game", "", "java.lang.NullPointerException"))
+
+        EarlyVulkan()
+
+        assertFalse(EarlyVulkan.vulkanAtStartup())
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun logCompressedAfterFailureStillCountsAsOneLaunch() {
+        failAfterCrash(inputCrash)
+        rotatedLog("2026-11-12-2.log.gz", beforeLaunch(Duration.ofSeconds(27)))
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.switchPending())
+    }
+
+    @Test
+    fun failureFromBuildWithOldRecheckFileIsNotRechecked() {
+        failAfterCrash(inputCrash)
+        val old = polydiumDir.resolve("crash-recheck")
+        Files.writeString(old, "")
+        Files.setLastModifiedTime(old, FileTime.from(Files.getLastModifiedTime(marker).toInstant().plusSeconds(2)))
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun failureMarksOldRecheckFileForDowngrades() {
+        EarlyVulkan.markFailed("test")
+
+        assertTrue(Files.exists(polydiumDir.resolve("crash-recheck")))
+    }
+
+    @Test
+    fun missedOldRecheckRunsAgain() {
+        failAfterCrash(inputCrash)
+        val old = polydiumDir.resolve("crash-recheck")
+        Files.writeString(old, "")
+        Files.setLastModifiedTime(old, beforeLaunch(Duration.ofSeconds(5)))
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.switchPending())
+    }
+
+    @Test
+    fun quickRelaunchAfterFailureIsNotAnotherLaunch() {
+        failAfterCrash(inputCrash)
+        rotatedLog("2026-11-12-3.log.gz", beforeLaunch(Duration.ofSeconds(20)))
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.switchPending())
+    }
+
+    @Test
+    fun thisLaunchsLogRotationIsNotAnotherLaunch() {
+        failAfterCrash(inputCrash)
+        rotatedLog("2026-11-12-3.log.gz", FileTime.from(launchedAt.plusSeconds(1)))
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.switchPending())
+    }
+
+    @Test
+    fun renderCrashFromOlderBuildIsAFailedStart() {
+        crashAfterUncleanStart(vulkanCrash)
+
+        EarlyVulkan()
+
+        assertFalse(EarlyVulkan.vulkanAtStartup())
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun failureRecordedByThisBuildIsNotRechecked() {
+        failAfterCrash(inputCrash)
+        EarlyVulkan.markFailed("automatic Vulkan switch failed, started on OpenGL")
+        EarlyVulkan.setGraphicsApi("default")
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    //? if >= 26.3 {
+    @Test
+    fun glDriverLoadCrashIsDetected() {
+        Files.write(options, listOf("version:${EarlyVulkan.BACKEND_FIX_VERSION}", "startedCleanly:false"))
+        Files.setLastModifiedTime(options, FileTime.from(Instant.now().minus(Duration.ofMinutes(1))))
+        val nativeCrash = gameDir.resolve("crash-reports/hs_err_pid1.log")
+        Files.createDirectories(nativeCrash.parent)
+        Files.writeString(nativeCrash, "j  org.lwjgl.sdl.SDLVideo.nSDL_GL_LoadLibrary(J)Z+6\n")
+        val lastPid = gameDir.resolve("polydium/last-pid")
+        Files.createDirectories(lastPid.parent)
+
+        Files.writeString(lastPid, "1")
+        EarlyVulkan()
+        assertTrue(EarlyVulkan.glLoadCrashed)
+        assertTrue(Files.readAllLines(options).contains("preferredGraphicsBackend:\"vulkan\""))
+        EarlyVulkan()
+        assertTrue(EarlyVulkan.glLoadCrashed)
+
+        Files.writeString(lastPid, "2")
+        EarlyVulkan()
+        assertFalse(EarlyVulkan.glLoadCrashed)
+
+        Files.writeString(lastPid, "1")
+        Files.writeString(nativeCrash, "j  org.lwjgl.vulkan.VK10.vkCreateDevice\n")
+        EarlyVulkan()
+        assertFalse(EarlyVulkan.glLoadCrashed)
+    }
+    //?}
+
+    @Test
+    fun renderStartupCrashKeepsFailure() {
+        failAfterCrash(vulkanCrash)
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun nativeCrashAfterReportKeepsFailure() {
+        val report = failAfterCrash(inputCrash)
+        val nativeCrash = report.resolveSibling("hs_err_pid1.log")
+        Files.writeString(nativeCrash, "")
+        Files.setLastModifiedTime(nativeCrash, beforeLaunch(Duration.ofMinutes(2)))
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun crashAfterFailureIsNotRechecked() {
+        val report = failAfterCrash(inputCrash)
+        Files.setLastModifiedTime(report, FileTime.from(Instant.now().plus(Duration.ofMinutes(1))))
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.failed())
+    }
+
+    @Test
+    fun backendPickedDuringSodiumRetryIsKept() {
+        legacyFailure()
+        EarlyVulkan.retrySodiumBlockedFailure()
+
+        EarlyVulkan.setGraphicsApi("opengl")
+        EarlyVulkan.setGraphicsApi("default")
+        EarlyVulkan()
+
+        assertEquals("checked", Files.readString(marker))
+        assertEquals("default", EarlyVulkan.graphicsApi())
+        //? if >= 26.2
+        assertFalse(Files.exists(options))
     }
     //?}
 
@@ -468,6 +934,43 @@ class EarlyVulkanTest {
         EarlyVulkan()
 
         assertFalse(Files.exists(options))
+    }
+
+    @Test
+    fun checkedDefaultBeatsSharedVulkan() {
+        val saved = listOf("version:${EarlyVulkan.BACKEND_FIX_VERSION}", "fov:1.0", "preferredGraphicsBackend:\"default\"")
+        Files.write(options, saved)
+        EarlyVulkan.setGraphicsApi("vulkan")
+        Files.writeString(marker, "checked")
+
+        EarlyVulkan()
+
+        assertEquals("checked", Files.readString(marker))
+        assertEquals(saved, Files.readAllLines(options))
+    }
+
+    @Test
+    fun pendingSwitchFromOtherVersionBeatsSavedDefault() {
+        Files.writeString(options, "version:${EarlyVulkan.BACKEND_FIX_VERSION}\nfov:1.0\npreferredGraphicsBackend:\"default\"\n")
+        EarlyVulkan.setGraphicsApi("vulkan")
+        Files.writeString(marker, "")
+
+        EarlyVulkan()
+
+        assertTrue(EarlyVulkan.switchPending())
+        assertEquals(listOf("version:${EarlyVulkan.BACKEND_FIX_VERSION}", "fov:1.0", "preferredGraphicsBackend:\"vulkan\""), Files.readAllLines(options))
+    }
+
+    @Test
+    fun defaultPickedDuringPendingSwitchKeepsSavedDefault() {
+        val saved = listOf("version:${EarlyVulkan.BACKEND_FIX_VERSION}", "fov:1.0", "preferredGraphicsBackend:\"default\"")
+        Files.write(options, saved)
+        EarlyVulkan.setGraphicsApi("default")
+        Files.writeString(marker, "")
+
+        EarlyVulkan()
+
+        assertEquals(saved, Files.readAllLines(options))
     }
 
     @Test
