@@ -7,8 +7,6 @@ import net.fabricmc.loader.api.FabricLoader;
 import net.fabricmc.loader.api.ModContainer;
 import net.fabricmc.loader.api.metadata.ModOrigin;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.resources.language.I18n;
-import net.minecraft.locale.Language;
 import org.jspecify.annotations.Nullable;
 import org.lwjgl.BufferUtils;
 import org.lwjgl.PointerBuffer;
@@ -24,7 +22,6 @@ import org.lwjgl.opengl.GL11C;
 import org.lwjgl.opengl.GLCapabilities;
 import org.lwjgl.system.FunctionProvider;
 import org.lwjgl.system.MemoryUtil;
-import org.polyfrost.oneconfig.api.notifications.v1.Notifications;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.spongepowered.asm.mixin.transformer.meta.MixinMerged;
@@ -55,8 +52,7 @@ import java.util.function.IntFunction;
 public final class RawGl {
     private static final Logger LOGGER = LoggerFactory.getLogger("polydium/vulkan");
     private static final StackWalker WALKER = StackWalker.getInstance(StackWalker.Option.RETAIN_CLASS_REFERENCE);
-    private static final String TOAST_TITLE = "polydium.rawGl.title";
-    private static final String UNKNOWN_MOD = "polydium.rawGl.unknownMod";
+    private static final String UNKNOWN_MOD = "an unknown mod";
 
     // Minecraft's pipelines and render passes own this state on OpenGL too, so losing a mod's stray write changes nothing
     private static final Set<String> PIPELINE_STATE = Set.of("glEnable", "glDisable", "glBlendFunc", "glBlendFuncSeparate",
@@ -274,11 +270,8 @@ public final class RawGl {
     }
 
     private static void showToasts() {
-        // the first calls can come before translations have loaded
-        if (pendingToasts.isEmpty() || !Language.getInstance().has(TOAST_TITLE))
-            return;
         for (String mod : pendingToasts)
-            Notifications.info(I18n.get(TOAST_TITLE, mod.equals(UNKNOWN_MOD) ? I18n.get(UNKNOWN_MOD) : mod), I18n.get("polydium.rawGl.message"), 10_000F);
+            LOGGER.warn("{} called OpenGL directly; it does nothing on the Vulkan backend, so the mod may render incorrectly", mod);
         pendingToasts.clear();
     }
 }

@@ -14,6 +14,7 @@
 - Faster model loading on item-heavy resource packs
 - Occlusion culling reacts sooner when a block is close to the camera
 - Capture-Friendly Borderless now states its FPS cost
+- This fork keeps Cloth Config + ModMenu for its settings screen instead of upstream's OneConfig
 
 ## 1.4.42
 - Sodium Extra's FPS counter no longer does work until its overlay is turned on
