@@ -41,7 +41,6 @@ val breaksJson: String = JsonOutput.toJson(
 val recommendsJson: String = JsonOutput.toJson(if (sodiumMin != null) mapOf("sodium" to ">=$sodiumMin") else emptyMap())
 
 polyfrost {
-    oneconfig()
     api()
     lint {
         // runs from the mixin config plugin before Mixin is set up, or transforms the classes Mixin applies to
@@ -153,6 +152,7 @@ dependencies {
     dep("languagereload")?.let { modCompileOnly("maven.modrinth:language-reload:$it") { isTransitive = false } }
     dep("xaerominimap")?.let { modCompileOnly("maven.modrinth:xaeros-minimap:$it") { isTransitive = false } }
     dep("xaeroworldmap")?.let { modCompileOnly("maven.modrinth:xaeros-world-map:$it") { isTransitive = false } }
+    dep("cloth_config")?.let { modCompileOnly("maven.modrinth:cloth-config:$it") { isTransitive = false } }
     dep("modmenu")?.let { modCompileOnly("com.terraformersmc:modmenu:$it") { isTransitive = false } }
 
     when (sc.current.version) {

@@ -1,8 +1,5 @@
 package org.polyfrost.polydium.client
 
-import org.polyfrost.oneconfig.api.config.v1.annotations.Slider
-import org.polyfrost.oneconfig.api.config.v1.annotations.Switch
-
 object PolydiumToggles {
     //? if >= 1.21.10
     @Switch(title = "Deferred Sky", description = "Draws the sky after terrain so hidden sky pixels are skipped.")
